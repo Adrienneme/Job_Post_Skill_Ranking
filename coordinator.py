@@ -33,6 +33,9 @@ import mpi4py
 mpi4py.rc.thread_level = "funneled"
 from mpi4py import MPI
 
+# Print the bar characters (█ ░) safely on Windows too
+sys.stdout.reconfigure(encoding="utf-8")
+
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 size = comm.Get_size()
@@ -339,11 +342,17 @@ comm.Barrier()
 t0 = MPI.Wtime()
 last_draw = 0.0
 if live:
-    # Write the live screen straight to the terminal (/dev/tty), not through
-    # mpiexec. mpiexec passes output on in pieces, which breaks updating the
-    # same lines. If /dev/tty cannot be opened, use normal output instead.
+    # Write the live screen straight to the terminal, not through mpiexec.
+    # mpiexec passes output on in pieces, which breaks updating the same
+    # lines. The terminal is "/dev/tty" on Linux/Mac and "CONOUT$" on Windows.
+    # If neither can be opened, use normal output instead.
+    if os.name == "nt":
+        os.system("")          # lets the Windows console understand ANSI codes
+        terminal_name = "CONOUT$"
+    else:
+        terminal_name = "/dev/tty"
     try:
-        screen = open("/dev/tty", "w", encoding="utf-8")
+        screen = open(terminal_name, "w", encoding="utf-8")
     except OSError:
         screen = sys.stdout
     # How many lines fit in the terminal window (keep 1 line free)
