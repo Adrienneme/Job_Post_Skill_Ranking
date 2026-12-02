@@ -1,6 +1,6 @@
 # Job Tech Analyzer
 
-A parallel and distributed job-skill analyzer built with **hybrid MPI + OpenMP** in Python. It collects real job postings for a job title and country, finds the tech skills they ask for, ranks them, and measures how much faster the work runs as MPI processes and OpenMP threads are added.
+A parallel and distributed job-skill analyzer built with **hybrid MPI + OpenMP** in Python. It collects real job postings for a job title (the place goes in the title), finds the tech skills they ask for, ranks them, and measures how much faster the work runs as MPI processes and OpenMP threads are added.
 
 Example: *"Power BI appears in 70% of Data Analyst postings in the Philippines."*
 
@@ -36,13 +36,15 @@ All files run as **one MPI job** (MPMD). Workers never talk to each other direct
 
 ## Requirements
 
-- Linux (tested on Fedora, 16 cores)
-- Open MPI (or MPICH)
+- Linux (tested on Fedora, 16 cores) or Windows 10/11 (see the note under Setup)
+- Open MPI or MPICH on Linux, [Microsoft MPI](https://learn.microsoft.com/en-us/message-passing-interface/microsoft-mpi) (MS-MPI) on Windows
 - Python 3.13t (free-threaded, for real thread speedup)
 - `mpi4py`, `omp4py`, `requests`
 - A free [JSearch API key](https://www.openwebninja.com/api/jsearch) from OpenWeb Ninja
 
 ## Setup
+
+### Linux (Fedora)
 
 ```bash
 sudo dnf install openmpi openmpi-devel gcc
@@ -52,37 +54,121 @@ pip install --user uv
 uv python install 3.13t
 uv venv --python 3.13t .venv
 source .venv/bin/activate
-uv pip install omp4py mpi4py requests
+uv pip install -r requirements.txt
+cp .env.example .env
 ```
 
-Create a `.env` file in the project folder with your key:
+### Windows (PowerShell or Command Prompt)
+
+1. Install both MS-MPI files from the Microsoft MPI page: `msmpisetup.exe` (runtime, gives `mpiexec`) and `msmpisdk.msi` (needed to install `mpi4py`). Open a new terminal afterwards so `mpiexec` is on the PATH.
+2. Then:
+
+```powershell
+pip install uv
+uv python install 3.13t
+uv venv --python 3.13t .venv
+.venv\Scripts\activate
+uv pip install -r requirements.txt
+copy .env.example .env
+```
+
+In PowerShell, if `activate` is blocked, run `Set-ExecutionPolicy -Scope Process RemoteSigned` first.
+
+### Your API key (both systems)
+
+Edit `.env` in the project folder and put your JSearch key in it:
 
 ```
 JSEARCH_KEY=your_key_here
 ```
 
-## Usage
+Every command below runs from the project folder with the environment active (Linux: `source .venv/bin/activate`, Windows: `.venv\Scripts\activate`).
 
-Run from the project folder with the environment active. The numbers after `-n` are processes; the number after each worker file is its threads.
+## How to run
 
 ```bash
-# Collect real postings (live data)
-mpiexec -n 1 python coordinator.py "Data Analyst" ph 100 : -n 2 python fetcher.py 2 : -n 4 python analyzer.py 1
-
-# Stage 1 test on saved pages
-mpiexec -n 1 python coordinator.py "Data Analyst" ph 100 --replay : -n 4 python fetcher.py 1
-
-# Stage 2 test on saved postings
-mpiexec -n 1 python coordinator.py --stage2 data/postings.json : -n 4 python analyzer.py 1
+mpiexec -n 1 python coordinator.py "Data Analyst in manila" 100 : -n 2 python fetcher.py 2 : -n 2 python analyzer.py 2
 ```
+
+Read it as three groups joined by `:`
+
+| Part | Meaning |
+| --- | --- |
+| `coordinator.py "Data Analyst in manila" 100` | 1 process (rank 0). Job title (with the place), number of postings wanted |
+| `-n 2 python fetcher.py 2` | 2 fetcher processes with 2 threads each (stage 1) |
+| `-n 2 python analyzer.py 2` | 2 analyzer processes with 2 threads each (stage 2) |
+
+- Only two arguments: the query and the number of postings. Put the place in the query, e.g. `"Software Engineer in the philippines" 50`.
+- Only postings whose title contains the role words are kept (the part before `" in "`).
+- This is a **live run**. It calls the API, deletes the old saved pages, then saves the new pages in `data/pages/` and the postings in `data/postings.json`.
+- The free API plan allows about 200 requests a month (1 request = 1 page of 10 postings), so do one live run and use replay for everything else.
+- The command is the same on Linux and Windows. Keep the quotes around the title.
+- Linux only: if `mpiexec` says there are not enough slots, allow more processes than cores:
+
+```bash
+export OMPI_MCA_rmaps_base_oversubscribe=1 PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe
+```
+
+MS-MPI on Windows does not need this.
+
+At the end you get the skill ranking, the number of postings analyzed and skipped, and a timing table.
+
+## How to test
+
+The test commands are the same on Linux and Windows. Testing means timing each stage with different numbers of processes (R) and threads (T) on the **same saved data**, then comparing against the 1×1 baseline. Do the live run above first so `data/` exists.
+
+### 1. Test stage 1 (fetchers only, on saved pages)
+
+```bash
+# baseline 1 x 1: note its time, call it T1
+mpiexec -n 1 python coordinator.py "Data Analyst in manila" 100 --replay : -n 1 python fetcher.py 1
+
+# other settings: pass the baseline time with --t1
+mpiexec -n 1 python coordinator.py "Data Analyst in manila" 100 --replay --t1 T1 : -n 2 python fetcher.py 2
+```
+
+### 2. Test stage 2 (analyzers only, on saved postings)
+
+```bash
+mpiexec -n 1 python coordinator.py --stage2 data/postings.json : -n 1 python analyzer.py 1
+mpiexec -n 1 python coordinator.py --stage2 data/postings.json --t1 T1 : -n 2 python analyzer.py 2
+```
+
+### 3. Test the full pipeline (both stages, on saved pages)
+
+```bash
+# baseline 1 x 1 + 1 x 1: note the Stage 1, Stage 2 and Overall times
+mpiexec -n 1 python coordinator.py "Data Analyst in manila" 100 --replay : -n 1 python fetcher.py 1 : -n 1 python analyzer.py 1
+
+# other settings: pass the three baseline times
+mpiexec -n 1 python coordinator.py "Data Analyst in manila" 100 --replay --t1 S1 S2 OVERALL : -n 2 python fetcher.py 2 : -n 2 python analyzer.py 2
+```
+
+Repeat each test with 1×1, 4×1, 2×2 and 1×4 (R × T) to find the best split of processes and threads.
 
 | Option | Description |
 | --- | --- |
-| `--replay` | Use saved pages instead of calling the API |
+| `--replay` | Use saved pages and their saved delays instead of calling the API |
 | `--stage2 FILE` | Test stage 2 only, on saved postings |
-| `--t1 A` / `--t1 A B C` | 1×1 baseline time(s), to print speedup and efficiency |
-| `--batch N` | Postings per batch (default 5) |
-| `--quiet` | Turn off the live display |
+| `--t1 A` | 1×1 baseline time of the stage, for speedup and efficiency (stage tests) |
+| `--t1 S1 S2 OVERALL` | 1×1 baseline times of stage 1, stage 2 and overall (full pipeline) |
+
+### Reading the result
+
+The table at the end shows time, speedup and efficiency per stage (example layout, numbers are illustrative):
+
+```
+Stage      R x T        Time (s)    Speedup   Efficiency
+Stage 1    2 x 2         152.614       2.10         52%
+```
+
+- Without `--t1`, a 1×1 run prints speedup 1.00 and efficiency 100%. Other runs without it print `n/a`.
+- Replay waits as long as the real request took, so stage 1 times are realistic but slow (minutes for 100 postings). Stage 2 is fast.
+- `Postings analyzed: N (asked for M)` can be above M: pages already fetched are always kept in full.
+
+## Live display
+
+While a run is going, rank 0 draws a full-screen view (like `htop`): title and elapsed time, R × T of each stage, progress bars for stage 1 (pages) and stage 2 (postings), one line per worker (what it is doing and how many it finished), and the top 10 skills so far. It is shown for 2 seconds at the end, then the final ranking and performance table are printed. Failed API requests are listed under the table.
 
 ## Performance metrics
 

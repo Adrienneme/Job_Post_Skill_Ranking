@@ -1,18 +1,4 @@
-"""
-skills.py
-The list of tech skills and the code that finds them in a job posting.
-
-This file is NOT an MPI program. analyzer.py imports it and calls find_skills().
-
-How matching works:
-- Each skill has a list of ways it can be written (aliases).
-- SKILLS: matched without caring about upper or lower case.
-- SKILLS_EXACT_CASE: matched with exact upper/lower case, because the
-  lowercase word is also a normal English word ("excel at", "react quickly").
-- A skill is counted once per posting, even if it appears many times.
-
-To add a skill, add a line to one of the two dictionaries.
-"""
+"""skills.py: skill list and find_skills(). Not an MPI program; analyzer.py imports it."""
 
 import re
 
@@ -201,17 +187,10 @@ def make_pattern(alias, ignore_case):
 # Build all the patterns once, when the file is imported.
 # Each item is: [skill name, list of compiled patterns]
 PATTERNS = []
-for name in SKILLS:
-    patterns = []
-    for alias in SKILLS[name]:
-        patterns.append(make_pattern(alias, True))
-    PATTERNS.append([name, patterns])
-
-for name in SKILLS_EXACT_CASE:
-    patterns = []
-    for alias in SKILLS_EXACT_CASE[name]:
-        patterns.append(make_pattern(alias, False))
-    PATTERNS.append([name, patterns])
+for name, aliases in SKILLS.items():
+    PATTERNS.append([name, [make_pattern(alias, True) for alias in aliases]])
+for name, aliases in SKILLS_EXACT_CASE.items():
+    PATTERNS.append([name, [make_pattern(alias, False) for alias in aliases]])
 
 
 def find_skills(text):
@@ -221,19 +200,9 @@ def find_skills(text):
     counted once per posting.
     """
     found = []
-    for item in PATTERNS:
-        name = item[0]
-        patterns = item[1]
+    for name, patterns in PATTERNS:
         for pattern in patterns:
             if pattern.search(text):
                 found.append(name)
                 break  # skill found, no need to check its other aliases
     return found
-
-
-# Quick self-test: python skills.py
-if __name__ == "__main__":
-    sample = ("We need a Data Analyst with SQL, Python and Excel. "
-              "Experience with Power BI or Tableau, MySQL, and R is a plus. "
-              "You will excel at teamwork. Our R&D team uses C-level reports.")
-    print(find_skills(sample))

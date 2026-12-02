@@ -1,16 +1,8 @@
 """
 analyzer.py  (stage 2 worker)
 
-Finds the tech skills in each posting and sends the counts to rank 0.
-Each analyzer is one MPI process. Inside it, T OpenMP threads (OMP4Py)
-check several postings at the same time.
-
-Started by mpiexec together with coordinator.py, for example:
-    mpiexec -n 1 python coordinator.py --stage2 data/postings.json : -n 4 python analyzer.py 2
-
-The last number is T, the number of threads in each analyzer.
-
-Rank 0 sends a batch: a small list of posting texts (5 by default).
+One MPI process. Inside it, T OMP4Py threads find skills in the postings
+of one batch at the same time.
 """
 
 import sys
@@ -24,32 +16,30 @@ from skills import find_skills
 
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
-size = comm.Get_size()
 
-# Number of threads, from the command line (default 1)
-T = 1
-if len(sys.argv) > 1:
-    T = int(sys.argv[1])
+T = int(sys.argv[1])    # threads in this process
 
 
+# ---------------------------------------------------------------------------
+# Threads inside this process
+# ---------------------------------------------------------------------------
 @omp
 def analyze_batch(texts):
-    """Find the skills in each text, one posting per thread at a time."""
     n = len(texts)
-    results = [None] * n        # shared list, each thread writes its own spot
-    with omp("parallel for"):
+    results = [None] * n        # each thread writes only its own results[i]
+    with omp("parallel for"):   # OpenMP: one posting per thread
         for i in range(n):
             results[i] = find_skills(texts[i])
     return results
 
 
 # ---------------------------------------------------------------------------
-# Main program
+# MPI loop: wait for a batch from rank 0, find skills, send the counts back
 # ---------------------------------------------------------------------------
 omp_set_num_threads(T)
 
-# Tell rank 0 who we are, then start together with everyone
-comm.send({"type": "hello", "rank": rank, "role": "analyzer", "threads": T}, dest=0)
+# tell rank 0 our role and thread count, then start together
+comm.send({"rank": rank, "role": "analyzer", "threads": T}, dest=0)
 comm.Barrier()
 
 while True:
@@ -57,11 +47,10 @@ while True:
     if task["type"] == "stop":
         break
 
+    # one skill list per posting, found by parallel threads
     results = analyze_batch(task["texts"])
 
-    # Count the skills of the whole batch (outside the omp block).
-    # Each posting's list has every skill at most once,
-    # so this counts "number of postings that ask for the skill".
+    # number of postings in this batch that ask for each skill
     counts = {}
     for skills_found in results:
         for skill in skills_found:
