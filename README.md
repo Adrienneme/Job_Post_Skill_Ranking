@@ -1,6 +1,6 @@
 # Job Tech Analyzer
 
-A parallel and distributed job-skill analyzer built with **hybrid MPI + OpenMP** in Python. It collects real job postings for a job title (the place goes in the title), finds the tech skills they ask for, ranks them, and measures how much faster the work runs as MPI processes and OpenMP threads are added.
+A parallel and distributed job-skill analyzer built with **hybrid MPI + OpenMP** in Python. It collects real job postings for a job title (job title, country, count), finds the tech skills they ask for, ranks them, and measures how much faster the work runs as MPI processes and OpenMP threads are added.
 
 Example: *"Power BI appears in 70% of Data Analyst postings in the Philippines."*
 
@@ -13,8 +13,7 @@ Final project for **Parallel and Distributed Computing (PND)**.
 - Hybrid parallelism: MPI processes share work by messages, and OpenMP threads (OMP4Py) work inside each process
 - Master-worker scheduling: rank 0 gives the next task to whichever worker is free
 - About 125 tech skills, each counted once per posting
-- Live full-screen terminal display with progress bars, worker status and top skills
-- Replay mode: reruns saved pages with their real network delays, for fair and free benchmarks
+- Postings are added to a saved pool (`data/postings.json`) so stage 2 can be tested without the API
 - Prints execution time, speedup and efficiency for each stage and overall
 
 ## How it works
@@ -28,10 +27,10 @@ mpiexec ── rank 0     coordinator.py   manager: hands out work, removes dupl
 
 All files run as **one MPI job** (MPMD). Workers never talk to each other directly; they only exchange messages with rank 0.
 
-1. Rank 0 works out the pages needed (10 postings per page).
+1. Rank 0 makes a fixed page list: pages 1 to N, N = count ÷ 10 rounded up (10 postings per page, at most 50 pages). Every page is handed out, so after duplicates are removed you may get fewer unique postings than asked. Pages are never added, and a page with no new postings does not stop the run. Only 3 failed pages in a row stop it.
 2. Fetchers ask for work, fetch their pages in parallel threads, clean the text, and send postings back.
-3. Rank 0 removes duplicates (same title + company).
-4. Analyzers ask for batches of 5 postings, find the skills in parallel threads, and send counts back.
+3. Rank 0 removes duplicates (same job id, or same title + company) and adds the new postings to `data/postings.json`.
+4. Analyzers ask for batches of 5 × T postings (T = threads of that analyzer, so every thread gets 5), find the skills in parallel threads, and send counts back.
 5. Rank 0 combines the counts, ranks the skills, and prints the results and the performance table.
 
 ## Requirements
@@ -76,122 +75,75 @@ In PowerShell, if `activate` is blocked, run `Set-ExecutionPolicy -Scope Process
 
 ### Your API key (both systems)
 
-Edit `.env` in the project folder and put your JSearch key in it:
+Copy `.env.example` to `.env` and put your JSearch key in it:
 
 ```
 JSEARCH_KEY=your_key_here
 ```
 
+The fetchers read `.env` from the project folder. The environment variable `JSEARCH_KEY` is ignored. If no key is found, the program prints an error and exits before any API request.
+
 Every command below runs from the project folder with the environment active (Linux: `source .venv/bin/activate`, Windows: `.venv\Scripts\activate`).
 
 ## How to run
 
+Every run prints one performance row. Rank 0 finds the mode from its arguments and the workers that joined.
+
 ```bash
-mpiexec -n 1 python coordinator.py "Data Analyst in manila" 100 : -n 2 python fetcher.py 2 : -n 2 python analyzer.py 2
+# Stage 1 test (live, fetchers only): fetch, remove duplicates, add to the pool, no analysis
+mpiexec -n 1 python coordinator.py "Data Analyst" ph 100 : -n 2 python fetcher.py 2
+
+# Stage 2 test (no API, analyzers only): analyzes the whole saved pool
+mpiexec -n 1 python coordinator.py --stage2 : -n 4 python analyzer.py 1
+
+# Overall (live, fetchers + analyzers): both stages run at the same time as a pipeline
+mpiexec -n 1 python coordinator.py "Data Analyst" ph 100 : -n 2 python fetcher.py 2 : -n 4 python analyzer.py 1
 ```
 
-Read it as three groups joined by `:`
-
-| Part | Meaning |
-| --- | --- |
-| `coordinator.py "Data Analyst in manila" 100` | 1 process (rank 0). Job title (with the place), number of postings wanted |
-| `-n 2 python fetcher.py 2` | 2 fetcher processes with 2 threads each (stage 1) |
-| `-n 2 python analyzer.py 2` | 2 analyzer processes with 2 threads each (stage 2) |
-
-- Only two arguments: the query and the number of postings. Put the place in the query, e.g. `"Software Engineer in the philippines" 50`.
-- Only postings whose title contains the role words are kept (the part before `" in "`).
-- This is a **live run**. It calls the API, deletes the old saved pages, then saves the new pages in `data/pages/` and the postings in `data/postings.json`.
-- The free API plan allows about 200 requests a month (1 request = 1 page of 10 postings), so do one live run and use replay for everything else.
-- The command is the same on Linux and Windows. Keep the quotes around the title.
-- Linux only: if `mpiexec` says there are not enough slots, allow more processes than cores:
+- `-n R python fetcher.py T` means R fetcher processes with T threads each; the same for analyzers.
+- Live modes need a title, a 2-letter country and a count. They call the API (1 credit per page, about 200 a month on the free plan) and add their postings to `data/postings.json` (old ones stay, duplicates are skipped). Overall analyzes only the postings of this run.
+- Pages are started 1.1 seconds apart (`REQUEST_GAP` in `coordinator.py`, a politeness delay for the free plan rate limit).
+- Wrong arguments, a missing key, a missing or empty pool, or fetchers in a `--stage2` run print the error and the usage and exit; no API call is made.
+- `--t1 <seconds>` (anywhere in the coordinator's arguments) is the 1x1 time of the same mode, so speedup and efficiency can be printed. Without it, a 1x1 run is the baseline (1.00, 100%) and other runs print `n/a`.
+- A live display shows progress, workers and top skills. If your terminal cannot redraw in place, set `LIVE_IN_PLACE = False` at the top of `coordinator.py`: a new copy is printed every 2 seconds instead.
+- Failed pages and the request time per page (min, avg, max; both not shown in `--stage2` runs), warnings and errors are listed in the results, not during the run. A warning appears when 1 + R x T of all workers is more than the CPU cores.
+- Linux only: if `mpiexec` says there are not enough slots:
 
 ```bash
 export OMPI_MCA_rmaps_base_oversubscribe=1 PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe
 ```
 
-MS-MPI on Windows does not need this.
-
-At the end you get the skill ranking, the number of postings analyzed and skipped, and a timing table.
-
 ## How to test
 
-The test commands are the same on Linux and Windows. Testing means timing each stage with different numbers of processes (R) and threads (T) on the **same saved data**, then comparing against the 1×1 baseline. Do the live run above first so `data/` exists.
-
-### 1. Test stage 1 (fetchers only, on saved pages)
-
-```bash
-# baseline 1 x 1: note its time, call it T1
-mpiexec -n 1 python coordinator.py "Data Analyst in manila" 100 --replay : -n 1 python fetcher.py 1
-
-# other settings: pass the baseline time with --t1
-mpiexec -n 1 python coordinator.py "Data Analyst in manila" 100 --replay --t1 T1 : -n 2 python fetcher.py 2
-```
-
-### 2. Test stage 2 (analyzers only, on saved postings)
+1. **Stage 1** (live, `"Data Analyst" ph 100`, once each): fetchers 1x1, 4x1, 2x2, 1x4, 4x4.
+2. **Build the pool** (live, not timed): stage 1 at 1x1 for Software Engineer, Web Developer, Data Scientist, DevOps Engineer, 100 each.
+3. **Stage 2** (`--stage2`, 3 runs each): analyzers 1x1, 4x1, 2x2, 1x4, 4x4.
+4. **Overall** (live): 1x1 + 1x1 baseline first, then the best stage 1 split + best stage 2 split with the baseline time, e.g.
 
 ```bash
-mpiexec -n 1 python coordinator.py --stage2 data/postings.json : -n 1 python analyzer.py 1
-mpiexec -n 1 python coordinator.py --stage2 data/postings.json --t1 T1 : -n 2 python analyzer.py 2
+mpiexec -n 1 python coordinator.py "Data Analyst" ph 100 --t1 15.8 : -n 2 python fetcher.py 2 : -n 4 python analyzer.py 1
 ```
-
-### 3. Test the full pipeline (both stages, on saved pages)
-
-```bash
-# baseline 1 x 1 + 1 x 1: note the Stage 1, Stage 2 and Overall times
-mpiexec -n 1 python coordinator.py "Data Analyst in manila" 100 --replay : -n 1 python fetcher.py 1 : -n 1 python analyzer.py 1
-
-# other settings: pass the three baseline times
-mpiexec -n 1 python coordinator.py "Data Analyst in manila" 100 --replay --t1 S1 S2 OVERALL : -n 2 python fetcher.py 2 : -n 2 python analyzer.py 2
-```
-
-Repeat each test with 1×1, 4×1, 2×2 and 1×4 (R × T) to find the best split of processes and threads.
-
-| Option | Description |
-| --- | --- |
-| `--replay` | Use saved pages and their saved delays instead of calling the API |
-| `--stage2 FILE` | Test stage 2 only, on saved postings |
-| `--t1 A` | 1×1 baseline time of the stage, for speedup and efficiency (stage tests) |
-| `--t1 S1 S2 OVERALL` | 1×1 baseline times of stage 1, stage 2 and overall (full pipeline) |
-
-### Reading the result
-
-The table at the end shows time, speedup and efficiency per stage (example layout, numbers are illustrative):
-
-```
-Stage      R x T        Time (s)    Speedup   Efficiency
-Stage 1    2 x 2         152.614       2.10         52%
-```
-
-- Without `--t1`, a 1×1 run prints speedup 1.00 and efficiency 100%. Other runs without it print `n/a`.
-- Replay waits as long as the real request took, so stage 1 times are realistic but slow (minutes for 100 postings). Stage 2 is fast.
-- `Postings analyzed: N (asked for M)` can be above M: pages already fetched are always kept in full.
-
-## Live display
-
-While a run is going, rank 0 draws a full-screen view (like `htop`): title and elapsed time, R × T of each stage, progress bars for stage 1 (pages) and stage 2 (postings), one line per worker (what it is doing and how many it finished), and the top 10 skills so far. It is shown for 2 seconds at the end, then the final ranking and performance table are printed. Failed API requests are listed under the table.
 
 ## Performance metrics
 
 - Speedup: `S = T1 / Tp`
-- Efficiency: `E = S / p`, where `p = ranks × threads`
+- Efficiency: `E = S / p`, where `p = ranks x threads` (workers only, not rank 0)
 - Overall efficiency: `S / ((p1 + p2) / 2)`, since the overall baseline already uses 2 workers
-
-Each stage is tested with 1×1, 4×1, 2×2 and 1×4 on the same saved data to find the best split of processes and threads.
+- Stage 1 test time: start until the last page result is received. Stage 2 test time: first batch sent until the last result is received. Overall: start to end.
 
 ## Project structure
 
 ```
 coordinator.py   rank 0, the manager
-fetcher.py       stage 1 workers (JSearch pages, live or replay)
+fetcher.py       stage 1 workers (JSearch pages)
 analyzer.py      stage 2 workers (skill matching)
 skills.py        tech skill list and matching rules
-.env             API key (not committed)
-data/            saved pages and postings (created by a live run)
+data/postings.json   saved pool of postings (created by a live run)
 ```
 
 ## Limitations
 
 - Runs on one computer to simulate a cluster, so message costs are lower than on a real network.
 - Uses an API instead of web scraping, since LinkedIn and JobStreet do not allow scrapers.
-- The free API plan allows about 200 requests a month, so benchmarks use replay mode.
+- The free API plan allows about 200 requests a month, so stage 2 is tested on the saved pool.
 - Skills are found by word matching, so a few false matches or misses are possible.

@@ -9,11 +9,11 @@ SKILLS = {
     # Programming languages
     "Python": ["python"],
     "Java": ["java"],
-    "JavaScript": ["javascript", "ecmascript"],
+    "JavaScript": ["javascript", "ecmascript"],   # "JS" is in SKILLS_EXACT_CASE
     "TypeScript": ["typescript"],
     "C++": ["c++", "cpp"],
     "C#": ["c#", "c sharp"],
-    "Go": ["golang"],
+    "Go": ["golang"],      # plain "Go" is a short name, see SHORT_NAMES
     "Kotlin": ["kotlin"],
     "PHP": ["php"],
     "Ruby": ["ruby"],
@@ -151,33 +151,40 @@ SKILLS = {
 # Skills matched with EXACT case. Write the aliases exactly as they appear.
 # ---------------------------------------------------------------------------
 SKILLS_EXACT_CASE = {
+    "JavaScript": ["JS"],
     "Excel": ["Excel", "EXCEL"],
     "React": ["React", "ReactJS", "React.js"],
-    "R": ["R", "RStudio"],
-    "C": ["C"],
+    "R": ["RStudio"],
     "Swift": ["Swift"],
     "Rust": ["Rust"],
     "Apache Spark": ["Spark"],
     "Flask": ["Flask"],
 }
 
+# ---------------------------------------------------------------------------
+# Short names that are also normal words or letters: Go, R, C.
+# They are counted only when ALL of these are true:
+#   1. the case matches exactly ("Go", not "go" or "GO")
+#   2. they are not part of C++, C#, R&D, C-level
+#   3. they sit in a list next to another skill ("Python, Go, Rust"),
+#      OR a word like "language" or "programming" is close by
+# ---------------------------------------------------------------------------
+SHORT_NAMES = {"Go": "Go", "R": "R", "C": "C"}
+CONTEXT_WORDS = ["language", "programming", "developer", "golang"]
+GAP = re.compile(r"[\s,/&|]*(?:(?:and|or)[\s,/&|]+)?")   # what may sit between two skills in a list
 
-def make_pattern(alias, ignore_case):
+
+def make_pattern(alias, ignore_case, short=False):
     """Build a regex that finds the alias as a whole word.
 
-    "java" must not match inside "javascript", and "sql" must not match
-    inside "mysql". So the characters just before and just after the
-    alias must not be letters or digits.
+    \b does not work next to symbols (C++, .NET, Node.js), so we say
+    "no letter or digit just before or after" instead. "java" does not
+    match inside "javascript", and "sql" does not match inside "mysql".
     """
-    if len(alias) == 1:
-        # Single letters (C, R) need stricter rules, so that "R&D",
-        # "C-level" and "Objective-C" do not count.
-        before = r"(?<![A-Za-z0-9_+#./\-])"
-        after = r"(?![A-Za-z0-9_+#&\-'])"
-    else:
-        before = r"(?<![A-Za-z0-9_+#.])"
-        after = r"(?![A-Za-z0-9_+#])"
-
+    before = r"(?<![A-Za-z0-9])"
+    after = r"(?![A-Za-z0-9])"
+    if short:
+        after = r"(?![A-Za-z0-9+#&\-])"      # not C++, C#, R&D, C-level
     text = before + re.escape(alias) + after
     if ignore_case:
         return re.compile(text, re.IGNORECASE)
@@ -185,12 +192,25 @@ def make_pattern(alias, ignore_case):
 
 
 # Build all the patterns once, when the file is imported.
-# Each item is: [skill name, list of compiled patterns]
-PATTERNS = []
+# PATTERNS: [skill name, list of compiled patterns]
+table = {}
 for name, aliases in SKILLS.items():
-    PATTERNS.append([name, [make_pattern(alias, True) for alias in aliases]])
+    table[name] = [make_pattern(alias, True) for alias in aliases]
 for name, aliases in SKILLS_EXACT_CASE.items():
-    PATTERNS.append([name, [make_pattern(alias, False) for alias in aliases]])
+    table.setdefault(name, [])
+    table[name] += [make_pattern(alias, False) for alias in aliases]
+PATTERNS = list(table.items())
+SHORT_PATTERNS = [[name, make_pattern(alias, False, True)] for name, alias in SHORT_NAMES.items()]
+
+
+def in_list(text, start, end, spans):
+    """True if another skill sits right before or right after text[start:end], like "Python, Go"."""
+    for other_start, other_end in spans:
+        if other_end <= start and GAP.fullmatch(text[other_end:start]):
+            return True
+        if other_start >= end and GAP.fullmatch(text[end:other_start]):
+            return True
+    return False
 
 
 def find_skills(text):
@@ -200,9 +220,43 @@ def find_skills(text):
     counted once per posting.
     """
     found = []
+    spans = []      # where the normal skills were found, used for the list rule
     for name, patterns in PATTERNS:
+        hit = False
         for pattern in patterns:
-            if pattern.search(text):
+            for match in pattern.finditer(text):
+                spans.append(match.span())
+                hit = True
+        if hit:
+            found.append(name)
+
+    for name, pattern in SHORT_PATTERNS:
+        if name in found:
+            continue
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            near = text[max(0, start - 20):end + 20].lower()
+            has_word = any(word in near for word in CONTEXT_WORDS)
+            if has_word or in_list(text, start, end, spans):
                 found.append(name)
-                break  # skill found, no need to check its other aliases
+                break
     return found
+
+
+# ---------------------------------------------------------------------------
+# Small test: python skills.py
+# ---------------------------------------------------------------------------
+TESTS = [
+    ("We use Python, Go, Rust and SQL.", ["Python", "Go", "Rust", "SQL"]),
+    ("Go to market with the R&D team, C-level support.", []),
+    ("Experience with C++ or C# required.", ["C++", "C#"]),
+    ("Strong JavaScript and Node.js, plus JS tooling. Java is a plus.", ["JavaScript", "Node.js", "Java"]),
+    ("R programming and Excel; MySQL, PostgreSQL.", ["R", "Excel", "MySQL", "PostgreSQL"]),
+    ("Backend in Golang. We go fast. Knowledge of C/C++.", ["Go", "C++", "C"]),
+]
+
+if __name__ == "__main__":
+    for sentence, expected in TESTS:
+        got = find_skills(sentence)
+        assert sorted(got) == sorted(expected), f"{sentence!r}: got {got}, expected {expected}"
+    print("skills.py: all tests passed", flush=True)
