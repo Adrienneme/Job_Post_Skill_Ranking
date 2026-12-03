@@ -467,9 +467,9 @@ while True:
     while (len(idle_analyzers) > 0 and len(queue) > 0
            and (len(queue) >= PER_THREAD * threads_of[idle_analyzers[0]] or stage1_done)):
         r = idle_analyzers.pop(0)
-        size = PER_THREAD * threads_of[r]       # equal share for every thread of this analyzer
-        batch = queue[:size]
-        queue = queue[size:]
+        batch_size = PER_THREAD * threads_of[r]       # equal share for every thread of this analyzer
+        batch = queue[:batch_size]
+        queue = queue[batch_size:]
         texts = [job["text"] for job in batch]
         if not started_stage2:
             started_stage2 = True
