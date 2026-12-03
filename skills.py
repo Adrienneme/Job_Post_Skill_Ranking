@@ -203,6 +203,20 @@ PATTERNS = list(table.items())
 SHORT_PATTERNS = [[name, make_pattern(alias, False, True)] for name, alias in SHORT_NAMES.items()]
 
 
+PESO_AMOUNT = re.compile(r"\s?\d")                       # "PHP 30,000", "PHP30k"
+PESO_BEFORE = re.compile(r"(?:salary|rate|pay)[\s:]*$", re.IGNORECASE)   # "salary: PHP"
+
+
+def is_peso(text, match):
+    """True if this PHP match is the Philippine peso, not the language."""
+    word = match.group()
+    if word != word.upper() and word != word.lower():       # "Php" in mixed case
+        return True
+    if PESO_AMOUNT.match(text, match.end()):
+        return True
+    return PESO_BEFORE.search(text[max(0, match.start() - 12):match.start()]) is not None
+
+
 def in_list(text, start, end, spans):
     """True if another skill sits right before or right after text[start:end], like "Python, Go"."""
     for other_start, other_end in spans:
@@ -225,6 +239,8 @@ def find_skills(text):
         hit = False
         for pattern in patterns:
             for match in pattern.finditer(text):
+                if name == "PHP" and is_peso(text, match):
+                    continue
                 spans.append(match.span())
                 hit = True
         if hit:
@@ -252,6 +268,8 @@ TESTS = [
     ("Experience with C++ or C# required.", ["C++", "C#"]),
     ("Strong JavaScript and Node.js, plus JS tooling. Java is a plus.", ["JavaScript", "Node.js", "Java"]),
     ("R programming and Excel; MySQL, PostgreSQL.", ["R", "Excel", "MySQL", "PostgreSQL"]),
+    ("Salary PHP 30,000 to PHP30k, or PHP 25k-35k, paid in Php.", []),
+    ("PHP, Laravel, MySQL. PHP developer, 3 years of PHP programming. Rate: PHP 500.", ["PHP", "Laravel", "MySQL"]),
     ("Backend in Golang. We go fast. Knowledge of C/C++.", ["Go", "C++", "C"]),
 ]
 

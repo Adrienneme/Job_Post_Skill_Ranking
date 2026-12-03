@@ -6,6 +6,15 @@ Example: *"Power BI appears in 70% of Data Analyst postings in the Philippines."
 
 Final project for **Parallel and Distributed Computing (PND)**.
 
+## Purpose
+
+Job ads say what employers want, but reading hundreds of them by hand is slow. This system does it for you:
+
+1. **Collects** real postings for a job title and country (stage 1, network-bound).
+2. **Reads** each posting and finds which tech skills it asks for (stage 2, CPU-bound).
+3. **Ranks** the skills by the share of postings that ask for them.
+4. **Measures** how much faster each stage gets with more MPI processes and OpenMP threads (time, speedup, efficiency), so the project can show where parallelism helps.
+
 ## Features
 
 - Real job postings from the JSearch API (Google for Jobs, which includes LinkedIn, JobStreet, Indeed and others)
@@ -43,6 +52,8 @@ All files run as **one MPI job** (MPMD). Workers never talk to each other direct
 
 ## Setup
 
+Get the code first: `git clone <repo-url>` and `cd job-tech-analyzer` (or unzip the project folder).
+
 ### Linux (Fedora)
 
 ```bash
@@ -73,9 +84,20 @@ copy .env.example .env
 
 In PowerShell, if `activate` is blocked, run `Set-ExecutionPolicy -Scope Process RemoteSigned` first.
 
+### Check the free-threaded Python (GIL off)
+
+Threads only run in parallel when the GIL is off. With the environment active:
+
+```bash
+python -c "import sys; print(sys.version); print('GIL enabled:', sys._is_gil_enabled())"
+```
+
+It must say `3.13...free-threading` and `GIL enabled: False`. If it says `True`, the environment was not made with `3.13t`: delete `.venv` and redo the Setup. Every run also prints the Python version and GIL state in its results. Do not set `PYTHON_GIL=1`. Also check MPI: `mpiexec --version`.
+
 ### Your API key (both systems)
 
-Copy `.env.example` to `.env` and put your JSearch key in it:
+1. Sign up at the [JSearch page](https://www.openwebninja.com/api/jsearch) and copy your API key from the dashboard.
+2. Put it in `.env` (made by the `cp`/`copy` step above, never commit it):
 
 ```
 JSEARCH_KEY=your_key_here
@@ -86,6 +108,8 @@ The fetchers read `.env` from the project folder. The environment variable `JSEA
 Every command below runs from the project folder with the environment active (Linux: `source .venv/bin/activate`, Windows: `.venv\Scripts\activate`).
 
 ## How to run
+
+Quick start: run the Stage 2 test below first. It needs no API key, but needs `data/postings.json`; if the file is missing, do a live Stage 1 run once to create it.
 
 Every run prints one performance row. Rank 0 finds the mode from its arguments and the workers that joined.
 
